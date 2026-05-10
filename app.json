@@ -6,10 +6,21 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "android": {
-      "package": "com.sanjeev.birthdayreminder"
+      "package": "com.sanjeev.birthdayreminder",
+      "versionCode": 2
     },
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35,
+            "buildToolsVersion": "35.0.0"
+          }
+        }
+      ]
     ],
     "scheme": "birthdayapp",
     "extra": {
