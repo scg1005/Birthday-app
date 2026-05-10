@@ -1,3 +1,13 @@
+const DEFAULT_MESSAGES = [
+  (n) => `Happy birthday, ${n}! 🎂 Hope your day is just as lovely as you are.`,
+  (n) => `Hey ${n}! 🎉 Wishing you the best birthday — go celebrate properly today.`,
+  (n) => `${n}!! 🎂 Big birthday energy coming your way. Have an amazing day.`,
+  (n) => `Happy birthday ${n} ✨ Hope this year brings everything you've been hoping for.`,
+  (n) => `🎉 Birthday wishes, ${n}! Hope you're surrounded by good people and good cake.`,
+  (n) => `Hey ${n} — happy birthday! 🎂 Thinking of you today.`,
+  (n) => `${n}!! 🥳 Have the best birthday. You deserve every bit of it.`,
+];
+
 export function daysUntil(month, day) {
   const today = new Date();
   let next = new Date(today.getFullYear(), month - 1, day);
@@ -27,8 +37,12 @@ export function initials(name) {
     .toUpperCase();
 }
 
+// Rotates through pool deterministically based on the day-of-year, so the message
+// for a given person varies year-over-year but stays stable within a save.
 export function defaultMessage(name) {
-  return `Hey ${name}! 🎂 Wishing you a wonderful birthday — hope your day is as amazing as you are! 🎉`;
+  const seed = (name || '').split('').reduce((s, c) => s + c.charCodeAt(0), 0) + new Date().getDate();
+  const fn = DEFAULT_MESSAGES[seed % DEFAULT_MESSAGES.length];
+  return fn(name || 'them');
 }
 
 const AVI_COLORS = [

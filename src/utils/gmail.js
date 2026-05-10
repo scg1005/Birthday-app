@@ -24,6 +24,7 @@ async function getThread(threadId, accessToken) {
   return gmailFetch(`/threads/${threadId}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`, accessToken);
 }
 
+// Used by Gmail scan flow
 export async function scanGmailForBirthdays(accessToken, backendUrl, onProgress) {
   const queries = [
     'birthday',
@@ -46,7 +47,7 @@ export async function scanGmailForBirthdays(accessToken, backendUrl, onProgress)
     try {
       const threads = await searchThreads(query, accessToken, 10);
       totalThreadsFound += threads.length;
-      onProgress?.(`Query "${query}": found ${threads.length} threads`);
+      onProgress?.(`Searching... found ${totalThreadsFound} threads so far`);
 
       for (const thread of threads.slice(0, 5)) {
         if (seenIds.has(thread.id)) continue;
@@ -65,29 +66,23 @@ export async function scanGmailForBirthdays(accessToken, backendUrl, onProgress)
       }
     } catch (e) {
       if (!firstError) firstError = e;
-      // If first query fails completely, it's likely an auth issue - bail out
       if (queries.indexOf(query) === 0 && totalThreadsFound === 0) {
-        throw new Error(`Gmail access failed: ${e.message}. The app may not have permission to read Gmail. Try signing out and back in.`);
+        throw new Error(`Gmail access failed: ${e.message}. Try signing out and back in.`);
       }
     }
   }
 
-  onProgress?.(`Collected ${emailSamples.length} email samples for analysis`);
+  onProgress?.(`Analyzing ${emailSamples.length} emails...`);
 
   if (emailSamples.length === 0) {
-    if (firstError) throw new Error(`Gmail searches returned no results. Last error: ${firstError.message}`);
+    if (firstError) throw new Error(`No birthdays found. Last error: ${firstError.message}`);
     return [];
   }
 
-  // Send to backend (which calls Claude) to extract birthdays
-  onProgress?.('Asking AI to extract birthdays from emails...');
   const res = await fetch(`${backendUrl}/api/claude`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      type: 'extract_birthdays',
-      emails: emailSamples,
-    }),
+    body: JSON.stringify({ type: 'extract_birthdays', emails: emailSamples }),
   });
 
   if (!res.ok) {
@@ -97,4 +92,33 @@ export async function scanGmailForBirthdays(accessToken, backendUrl, onProgress)
   }
   const data = await res.json();
   return data.birthdays || [];
+}
+
+// Fetch recent email subjects/snippets exchanged with a specific person (by email address).
+// Used to personalize birthday wishes.
+export async function fetchEmailContextForPerson(email, accessToken, maxThreads = 10) {
+  if (!email) return '';
+  const query = `from:${email} OR to:${email}`;
+  try {
+    const threads = await searchThreads(query, accessToken, maxThreads);
+    if (!threads.length) return '';
+
+    const lines = [];
+    for (const thread of threads.slice(0, maxThreads)) {
+      try {
+        const full = await getThread(thread.id, accessToken);
+        const firstMsg = full.messages?.[0];
+        if (!firstMsg) continue;
+        const subject = firstMsg.payload?.headers?.find(h => h.name === 'Subject')?.value || '';
+        const date = firstMsg.payload?.headers?.find(h => h.name === 'Date')?.value || '';
+        const snippet = (firstMsg.snippet || '').slice(0, 220);
+        if (subject || snippet) {
+          lines.push(`[${date}] ${subject} — ${snippet}`);
+        }
+      } catch {}
+    }
+    return lines.join('\n');
+  } catch (e) {
+    return '';
+  }
 }

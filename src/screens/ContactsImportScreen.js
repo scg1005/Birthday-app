@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
   ActivityIndicator, TextInput, FlatList, StatusBar,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useFocusEffect } from '@react-navigation/native';
 import { fetchPhoneContacts } from '../utils/contacts';
 import { loadContacts, saveContacts } from '../utils/storage';
 import { scheduleBirthdayNotification, scheduleDailyMorningReminder } from '../utils/notifications';
@@ -18,20 +19,35 @@ export default function ContactsImportScreen({ navigation }) {
   const [error, setError] = useState(null);
   const [savedNames, setSavedNames] = useState(new Set());
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const existing = await loadContacts();
-        setSavedNames(new Set(existing.map(c => c.name.toLowerCase())));
-        const phoneContacts = await fetchPhoneContacts();
-        setAllContacts(phoneContacts);
-        setStatus('ready');
-      } catch (e) {
-        setError(e.message || 'Failed to load contacts');
-        setStatus('error');
-      }
-    })();
-  }, []);
+  // Re-initialize every time the screen is focused (fixes spinner bug
+  // when navigating back to this screen after a previous import).
+  useFocusEffect(
+    useCallback(() => {
+      let cancelled = false;
+      setStatus('loading');
+      setSelected(new Set());
+      setSearch('');
+      setError(null);
+
+      (async () => {
+        try {
+          const existing = await loadContacts();
+          if (cancelled) return;
+          setSavedNames(new Set(existing.map(c => c.name.toLowerCase())));
+          const phoneContacts = await fetchPhoneContacts();
+          if (cancelled) return;
+          setAllContacts(phoneContacts);
+          setStatus('ready');
+        } catch (e) {
+          if (cancelled) return;
+          setError(e.message || 'Failed to load contacts');
+          setStatus('error');
+        }
+      })();
+
+      return () => { cancelled = true; };
+    }, [])
+  );
 
   const filtered = allContacts.filter(c =>
     c.name.toLowerCase().includes(search.toLowerCase())
