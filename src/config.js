@@ -1,0 +1,2 @@
+export const GOOGLE_CLIENT_ID = '413456358448-gjhdv2ugb7ieideb49veqn3nki4vptd5.apps.googleusercontent.com';
+export const BACKEND_URL = 'https://backend-t0s9fp4ct-sanjeev-goluguri-s-projects.vercel.app';

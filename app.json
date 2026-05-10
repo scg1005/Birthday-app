@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "Birthdays",
+    "slug": "birthday-app",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#faf9f6"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#faf9f6"
+      },
+      "package": "com.yourname.birthdayapp",
+      "permissions": []
+    },
+    "plugins": [
+      [
+        "expo-secure-store"
+      ]
+    ],
+    "scheme": "birthdayapp",
+    "extra": {
+      "eas": {
+        "projectId": "30191dcd-8e4d-4196-9e63-37b69f58f6c0"
+      }
+    },
+    "owner": "sanjeev1005"
+  }
+}
