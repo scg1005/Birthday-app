@@ -13,6 +13,19 @@
       "expo-secure-store",
       "@react-native-google-signin/google-signin",
       [
+        "expo-contacts",
+        {
+          "contactsPermission": "Allow Birthdays to access your contacts so you can pick people to track birthdays for."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": null,
+          "color": "#2d1f4f"
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": {
