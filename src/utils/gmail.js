@@ -1,6 +1,4 @@
 // Gmail API helpers
-// accessToken comes from Google OAuth (stored securely on device)
-
 const GMAIL_BASE = 'https://www.googleapis.com/gmail/v1/users/me';
 
 async function gmailFetch(path, accessToken) {
@@ -8,8 +6,10 @@ async function gmailFetch(path, accessToken) {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
   if (!res.ok) {
-    const err = await res.json();
-    throw new Error(err?.error?.message || 'Gmail API error');
+    let err;
+    try { err = await res.json(); } catch { err = { error: { message: `HTTP ${res.status}` } }; }
+    const msg = err?.error?.message || `Gmail API error (${res.status})`;
+    throw new Error(msg);
   }
   return res.json();
 }
@@ -24,38 +24,30 @@ async function getThread(threadId, accessToken) {
   return gmailFetch(`/threads/${threadId}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`, accessToken);
 }
 
-async function getMessage(messageId, accessToken) {
-  return gmailFetch(`/messages/${messageId}?format=full`, accessToken);
-}
-
-function decodeBody(message) {
-  // Try to extract plain text from message parts
-  const parts = message.payload?.parts || [message.payload];
-  for (const part of parts) {
-    if (part?.mimeType === 'text/plain' && part?.body?.data) {
-      return atob(part.body.data.replace(/-/g, '+').replace(/_/g, '/'));
-    }
-  }
-  return message.snippet || '';
-}
-
-export async function scanGmailForBirthdays(accessToken, backendUrl) {
+export async function scanGmailForBirthdays(accessToken, backendUrl, onProgress) {
   const queries = [
+    'birthday',
     'subject:birthday',
-    'from:notification@facebookmail.com birthday',
+    'happy birthday',
+    'from:facebookmail.com birthday',
+    'from:facebook.com birthday',
     'from:calendar-notification@google.com birthday',
-    '"happy birthday" subject:birthday',
-    'subject:"birthday reminder"',
-    'subject:"It\'s" birthday',
+    'from:linkedin.com birthday',
+    'birthday reminder',
+    'birthday invitation',
   ];
 
-  // Gather email snippets from all queries
   const emailSamples = [];
   const seenIds = new Set();
+  let firstError = null;
+  let totalThreadsFound = 0;
 
   for (const query of queries) {
     try {
       const threads = await searchThreads(query, accessToken, 10);
+      totalThreadsFound += threads.length;
+      onProgress?.(`Query "${query}": found ${threads.length} threads`);
+
       for (const thread of threads.slice(0, 5)) {
         if (seenIds.has(thread.id)) continue;
         seenIds.add(thread.id);
@@ -67,14 +59,28 @@ export async function scanGmailForBirthdays(accessToken, backendUrl) {
           const from = firstMsg.payload?.headers?.find(h => h.name === 'From')?.value || '';
           const date = firstMsg.payload?.headers?.find(h => h.name === 'Date')?.value || '';
           emailSamples.push(`Subject: ${subject}\nFrom: ${from}\nDate: ${date}\nSnippet: ${firstMsg.snippet || ''}`);
-        } catch {}
+        } catch (e) {
+          if (!firstError) firstError = e;
+        }
       }
-    } catch {}
+    } catch (e) {
+      if (!firstError) firstError = e;
+      // If first query fails completely, it's likely an auth issue - bail out
+      if (queries.indexOf(query) === 0 && totalThreadsFound === 0) {
+        throw new Error(`Gmail access failed: ${e.message}. The app may not have permission to read Gmail. Try signing out and back in.`);
+      }
+    }
   }
 
-  if (emailSamples.length === 0) return [];
+  onProgress?.(`Collected ${emailSamples.length} email samples for analysis`);
+
+  if (emailSamples.length === 0) {
+    if (firstError) throw new Error(`Gmail searches returned no results. Last error: ${firstError.message}`);
+    return [];
+  }
 
   // Send to backend (which calls Claude) to extract birthdays
+  onProgress?.('Asking AI to extract birthdays from emails...');
   const res = await fetch(`${backendUrl}/api/claude`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -84,7 +90,11 @@ export async function scanGmailForBirthdays(accessToken, backendUrl) {
     }),
   });
 
-  if (!res.ok) throw new Error('Backend error');
+  if (!res.ok) {
+    let errMsg = 'Backend error';
+    try { const err = await res.json(); errMsg = err.error || errMsg; } catch {}
+    throw new Error(`Backend error (${res.status}): ${errMsg}`);
+  }
   const data = await res.json();
   return data.birthdays || [];
 }

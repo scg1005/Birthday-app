@@ -12,10 +12,11 @@ import { scanGmailForBirthdays } from '../utils/gmail';
 import { formatDate, initials, avatarColor, defaultMessage } from '../utils/helpers';
 import { BACKEND_URL, GOOGLE_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from '../config';
 
-// Configure once at module load
+const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+
 GoogleSignin.configure({
   webClientId: GOOGLE_WEB_CLIENT_ID,
-  scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+  scopes: [GMAIL_SCOPE],
   offlineAccess: false,
 });
 
@@ -25,11 +26,31 @@ export default function ScanScreen({ navigation }) {
   const [added, setAdded] = useState(new Set());
   const [dismissed, setDismissed] = useState(new Set());
   const [error, setError] = useState(null);
+  const [progressMessage, setProgressMessage] = useState('');
   const [isSignedIn, setIsSignedIn] = useState(false);
 
   useEffect(() => {
     getGoogleAccessToken().then(token => setIsSignedIn(!!token));
   }, []);
+
+  // Get an access token that has Gmail scope. If user hasn't granted Gmail
+  // permission yet, the system will show a consent dialog.
+  async function getGmailAccessToken() {
+    // Check current scopes
+    try {
+      const currentUser = await GoogleSignin.getCurrentUser();
+      if (currentUser?.scopes && !currentUser.scopes.includes(GMAIL_SCOPE)) {
+        // Need to add Gmail scope - request additional permissions
+        await GoogleSignin.addScopes({ scopes: [GMAIL_SCOPE] });
+      }
+    } catch (e) {
+      // If addScopes isn't available or fails, fall through to try getTokens
+    }
+
+    const { accessToken } = await GoogleSignin.getTokens();
+    if (!accessToken) throw new Error('Failed to retrieve access token');
+    return accessToken;
+  }
 
   async function handleSignIn() {
     setStatus('signing-in');
@@ -37,8 +58,7 @@ export default function ScanScreen({ navigation }) {
     try {
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       await GoogleSignin.signIn();
-      const { accessToken } = await GoogleSignin.getTokens();
-      if (!accessToken) throw new Error('Failed to retrieve access token');
+      const accessToken = await getGmailAccessToken();
       await saveGoogleTokens(accessToken, null);
       setIsSignedIn(true);
       startScan(accessToken);
@@ -57,19 +77,17 @@ export default function ScanScreen({ navigation }) {
   }
 
   async function handleScanWithExistingToken() {
+    setStatus('scanning');
+    setError(null);
     try {
-      const { accessToken } = await GoogleSignin.getTokens();
-      if (!accessToken) {
-        setIsSignedIn(false);
-        setStatus('idle');
-        return;
-      }
+      const accessToken = await getGmailAccessToken();
       await saveGoogleTokens(accessToken, null);
       startScan(accessToken);
     } catch (e) {
       await clearGoogleTokens();
       setIsSignedIn(false);
-      setStatus('idle');
+      setError('Could not get Gmail access token. Please sign in again. Details: ' + (e.message || e.code));
+      setStatus('error');
     }
   }
 
@@ -79,8 +97,11 @@ export default function ScanScreen({ navigation }) {
     setAdded(new Set());
     setDismissed(new Set());
     setError(null);
+    setProgressMessage('Searching your inbox...');
     try {
-      const results = await scanGmailForBirthdays(accessToken, BACKEND_URL);
+      const results = await scanGmailForBirthdays(accessToken, BACKEND_URL, msg => {
+        setProgressMessage(msg);
+      });
       const valid = results.filter(r => r.name && r.month >= 1 && r.month <= 12 && r.day >= 1 && r.day <= 31);
       const seen = new Set();
       const deduped = valid.filter(r => {
@@ -91,13 +112,7 @@ export default function ScanScreen({ navigation }) {
       setSuggestions(deduped);
       setStatus('done');
     } catch (e) {
-      if (e.message?.includes('401') || e.message?.includes('invalid_token')) {
-        await clearGoogleTokens();
-        setIsSignedIn(false);
-        setError('Your Google session expired. Please sign in again.');
-      } else {
-        setError(e.message || 'Something went wrong scanning Gmail.');
-      }
+      setError(e.message || 'Something went wrong scanning Gmail.');
       setStatus('error');
     }
   }
@@ -178,9 +193,7 @@ export default function ScanScreen({ navigation }) {
           <View style={styles.loadBox}>
             <ActivityIndicator size="large" color="#1a1a1a" />
             <Text style={styles.loadTitle}>Scanning your inbox…</Text>
-            <Text style={styles.loadSub}>
-              Looking for birthday notifications,{'\n'}calendar reminders & invitations.{'\n'}Takes about 15–30 seconds.
-            </Text>
+            <Text style={styles.loadSub}>{progressMessage || 'This takes 15–30 seconds'}</Text>
           </View>
         )}
 
@@ -189,6 +202,9 @@ export default function ScanScreen({ navigation }) {
             <Text style={styles.errorText}>⚠️ {error}</Text>
             <TouchableOpacity style={styles.scanBtn} onPress={() => { setStatus('idle'); setError(null); }}>
               <Text style={styles.scanBtnText}>Try again</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={handleSignOut} style={{ marginTop: 12 }}>
+              <Text style={styles.signOutText}>Sign out and reset</Text>
             </TouchableOpacity>
           </View>
         )}
@@ -266,9 +282,9 @@ const styles = StyleSheet.create({
   signOutText: { color: '#c0392b', fontSize: 13, textAlign: 'center' },
   loadBox: { alignItems: 'center', paddingTop: 60, paddingBottom: 40 },
   loadTitle: { fontSize: 16, fontWeight: '600', marginTop: 16, color: '#1a1a1a' },
-  loadSub: { fontSize: 13, color: '#999', textAlign: 'center', marginTop: 8, lineHeight: 20 },
+  loadSub: { fontSize: 13, color: '#999', textAlign: 'center', marginTop: 8, lineHeight: 20, paddingHorizontal: 16 },
   errorBox: { backgroundColor: '#fff3cd', borderRadius: 12, padding: 16, borderWidth: 1, borderColor: '#ffc107', marginBottom: 14 },
-  errorText: { fontSize: 14, color: '#7d5a00', marginBottom: 14 },
+  errorText: { fontSize: 14, color: '#7d5a00', marginBottom: 14, lineHeight: 20 },
   successBanner: { backgroundColor: '#e8f5e9', borderRadius: 12, padding: 14, marginBottom: 14, borderWidth: 1, borderColor: '#a5d6a7' },
   successText: { fontSize: 14, color: '#2e7d32' },
   emptyBox: { alignItems: 'center', paddingTop: 40 },

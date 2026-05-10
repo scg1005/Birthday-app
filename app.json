@@ -7,7 +7,7 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.sanjeev.birthdayreminder",
-      "versionCode": 7
+      "versionCode": 8
     },
     "plugins": [
       "expo-secure-store",
