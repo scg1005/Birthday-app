@@ -3,71 +3,77 @@ import {
   View, Text, StyleSheet, TouchableOpacity, ScrollView,
   ActivityIndicator, SafeAreaView, Alert,
 } from 'react-native';
-import * as AuthSession from 'expo-auth-session';
-import * as WebBrowser from 'expo-web-browser';
+import {
+  GoogleSignin,
+  statusCodes,
+} from '@react-native-google-signin/google-signin';
 import { saveGoogleTokens, getGoogleAccessToken, clearGoogleTokens, loadContacts, saveContacts } from '../utils/storage';
 import { scanGmailForBirthdays } from '../utils/gmail';
 import { formatDate, initials, avatarColor, defaultMessage } from '../utils/helpers';
 import { BACKEND_URL, GOOGLE_CLIENT_ID } from '../config';
 
-WebBrowser.maybeCompleteAuthSession();
-
-const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
+// Configure once at module load
+GoogleSignin.configure({
+  scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+  // For Android with offline access, use the WEB client id (we'll only request access tokens here so this is optional)
+  // androidClientId is auto-detected from package name + SHA-1 by the SDK
+  offlineAccess: false,
+});
 
 export default function ScanScreen({ navigation }) {
-  const [status, setStatus] = useState('idle'); // idle | signing-in | scanning | done | error
+  const [status, setStatus] = useState('idle');
   const [suggestions, setSuggestions] = useState([]);
   const [added, setAdded] = useState(new Set());
   const [dismissed, setDismissed] = useState(new Set());
   const [error, setError] = useState(null);
   const [isSignedIn, setIsSignedIn] = useState(false);
 
-  const discovery = {
-    authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
-    tokenEndpoint: 'https://oauth2.googleapis.com/token',
-  };
-
-  const redirectUri = AuthSession.makeRedirectUri({ scheme: 'birthdayapp' });
-
-  const [request, response, promptAsync] = AuthSession.useAuthRequest(
-    {
-      clientId: GOOGLE_CLIENT_ID,
-      scopes: SCOPES,
-      redirectUri,
-    },
-    discovery
-  );
-
   useEffect(() => {
     getGoogleAccessToken().then(token => setIsSignedIn(!!token));
   }, []);
 
-  useEffect(() => {
-    if (response?.type === 'success') {
-      const { access_token, refresh_token } = response.params;
-      saveGoogleTokens(access_token, refresh_token).then(() => {
-        setIsSignedIn(true);
-        startScan(access_token);
-      });
-    } else if (response?.type === 'error') {
-      setError('Google sign-in failed. Please try again.');
-      setStatus('error');
-    }
-  }, [response]);
-
   async function handleSignIn() {
     setStatus('signing-in');
-    await promptAsync();
+    setError(null);
+    try {
+      await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+      await GoogleSignin.signIn();
+      const { accessToken } = await GoogleSignin.getTokens();
+      if (!accessToken) throw new Error('Failed to retrieve access token');
+      await saveGoogleTokens(accessToken, null);
+      setIsSignedIn(true);
+      startScan(accessToken);
+    } catch (e) {
+      if (e.code === statusCodes.SIGN_IN_CANCELLED) {
+        setStatus('idle');
+        return;
+      }
+      if (e.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+        setError('Google Play Services not available on this device.');
+      } else {
+        setError(e.message || 'Sign-in failed: ' + (e.code || 'unknown'));
+      }
+      setStatus('error');
+    }
   }
 
   async function handleScanWithExistingToken() {
-    const token = await getGoogleAccessToken();
-    if (!token) {
+    try {
+      // Refresh token if needed
+      const { accessToken } = await GoogleSignin.getTokens();
+      if (!accessToken) {
+        setIsSignedIn(false);
+        setStatus('idle');
+        return;
+      }
+      await saveGoogleTokens(accessToken, null);
+      startScan(accessToken);
+    } catch (e) {
+      // User probably needs to sign in again
+      await clearGoogleTokens();
       setIsSignedIn(false);
       setStatus('idle');
-      return;
     }
-    startScan(token);
   }
 
   async function startScan(accessToken) {
@@ -118,13 +124,18 @@ export default function ScanScreen({ navigation }) {
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Sign out', style: 'destructive',
-        onPress: async () => { await clearGoogleTokens(); setIsSignedIn(false); setStatus('idle'); setSuggestions([]); }
+        onPress: async () => {
+          try { await GoogleSignin.signOut(); } catch {}
+          await clearGoogleTokens();
+          setIsSignedIn(false);
+          setStatus('idle');
+          setSuggestions([]);
+        }
       }
     ]);
   }
 
   const pending = suggestions.filter(s => !dismissed.has(s.name) && !added.has(s.name));
-  const existingNames = new Set(); // Could load contacts here for dedup check
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -134,20 +145,18 @@ export default function ScanScreen({ navigation }) {
         </TouchableOpacity>
         <Text style={styles.title}>Gmail Scan</Text>
 
-        {/* Idle - not signed in */}
         {status === 'idle' && !isSignedIn && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Connect your Gmail</Text>
             <Text style={styles.cardBody}>
               Sign in with Google to scan your inbox for birthday notifications, calendar reminders, and party invitations.
             </Text>
-            <TouchableOpacity style={styles.googleBtn} onPress={handleSignIn} disabled={!request}>
+            <TouchableOpacity style={styles.googleBtn} onPress={handleSignIn}>
               <Text style={styles.googleBtnText}>Sign in with Google</Text>
             </TouchableOpacity>
           </View>
         )}
 
-        {/* Idle - signed in */}
         {status === 'idle' && isSignedIn && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>Gmail connected ✓</Text>
@@ -161,7 +170,6 @@ export default function ScanScreen({ navigation }) {
           </View>
         )}
 
-        {/* Signing in */}
         {status === 'signing-in' && (
           <View style={styles.loadBox}>
             <ActivityIndicator size="large" color="#1a1a1a" />
@@ -169,7 +177,6 @@ export default function ScanScreen({ navigation }) {
           </View>
         )}
 
-        {/* Scanning */}
         {status === 'scanning' && (
           <View style={styles.loadBox}>
             <ActivityIndicator size="large" color="#1a1a1a" />
@@ -180,7 +187,6 @@ export default function ScanScreen({ navigation }) {
           </View>
         )}
 
-        {/* Error */}
         {status === 'error' && (
           <View style={styles.errorBox}>
             <Text style={styles.errorText}>⚠️ {error}</Text>
@@ -190,7 +196,6 @@ export default function ScanScreen({ navigation }) {
           </View>
         )}
 
-        {/* Results */}
         {status === 'done' && (
           <>
             {added.size > 0 && (

@@ -7,10 +7,11 @@
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.sanjeev.birthdayreminder",
-      "versionCode": 4
+      "versionCode": 6
     },
     "plugins": [
       "expo-secure-store",
+      "@react-native-google-signin/google-signin",
       [
         "expo-build-properties",
         {
@@ -22,7 +23,6 @@
         }
       ]
     ],
-    "scheme": "birthdayapp",
     "extra": {
       "eas": {
         "projectId": "30191dcd-8e4d-4196-9e63-37b69f58f6c0"
