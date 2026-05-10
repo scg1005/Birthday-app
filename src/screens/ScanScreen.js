@@ -10,13 +10,12 @@ import {
 import { saveGoogleTokens, getGoogleAccessToken, clearGoogleTokens, loadContacts, saveContacts } from '../utils/storage';
 import { scanGmailForBirthdays } from '../utils/gmail';
 import { formatDate, initials, avatarColor, defaultMessage } from '../utils/helpers';
-import { BACKEND_URL, GOOGLE_CLIENT_ID } from '../config';
+import { BACKEND_URL, GOOGLE_CLIENT_ID, GOOGLE_WEB_CLIENT_ID } from '../config';
 
 // Configure once at module load
 GoogleSignin.configure({
+  webClientId: GOOGLE_WEB_CLIENT_ID,
   scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-  // For Android with offline access, use the WEB client id (we'll only request access tokens here so this is optional)
-  // androidClientId is auto-detected from package name + SHA-1 by the SDK
   offlineAccess: false,
 });
 
@@ -59,7 +58,6 @@ export default function ScanScreen({ navigation }) {
 
   async function handleScanWithExistingToken() {
     try {
-      // Refresh token if needed
       const { accessToken } = await GoogleSignin.getTokens();
       if (!accessToken) {
         setIsSignedIn(false);
@@ -69,7 +67,6 @@ export default function ScanScreen({ navigation }) {
       await saveGoogleTokens(accessToken, null);
       startScan(accessToken);
     } catch (e) {
-      // User probably needs to sign in again
       await clearGoogleTokens();
       setIsSignedIn(false);
       setStatus('idle');
