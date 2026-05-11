@@ -13,7 +13,7 @@
     },
     "android": {
       "package": "com.sanjeev.birthdayreminder",
-      "versionCode": 18,
+      "versionCode": 19,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#2d1f4f"
