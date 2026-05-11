@@ -10,9 +10,10 @@ export async function fetchPhoneContacts() {
     Contacts.Fields.Name,
     Contacts.Fields.PhoneNumbers,
     Contacts.Fields.Birthday,
+    Contacts.Fields.Image,
   ];
 
-  // Add starred field if supported (Android favorites)
+  // Add starred (favorites) if supported
   if (Contacts.Fields.starred !== undefined) {
     fields.push(Contacts.Fields.starred);
   }
@@ -36,11 +37,11 @@ export async function fetchPhoneContacts() {
         month,
         day,
         hasBirthday: !!month,
-        starred: !!c.starred, // favorites / starred contacts
+        starred: !!c.starred,
+        imageUri: c.imageAvailable && c.image?.uri ? c.image.uri : null,
       };
     })
     .sort((a, b) => {
-      // Favorites first, then alphabetical
       if (a.starred && !b.starred) return -1;
       if (!a.starred && b.starred) return 1;
       return a.name.localeCompare(b.name);

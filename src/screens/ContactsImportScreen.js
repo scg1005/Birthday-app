@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  ActivityIndicator, TextInput, FlatList, StatusBar,
+  ActivityIndicator, TextInput, FlatList, StatusBar, Image,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -10,9 +10,6 @@ import { loadContacts, saveContacts } from '../utils/storage';
 import { scheduleBirthdayNotification, scheduleDailyMorningReminder } from '../utils/notifications';
 import { initials, avatarColor, defaultMessage, formatDate } from '../utils/helpers';
 
-// Module-level cache. Once contacts are loaded, they are ALWAYS shown
-// immediately on every subsequent visit — no spinner, ever.
-// Cache refreshes silently in the background after 5 minutes.
 let cachedPhoneContacts = null;
 let cacheTimestamp = null;
 const CACHE_TTL = 5 * 60 * 1000;
@@ -25,19 +22,32 @@ function isCacheValid() {
 }
 
 function classifyContact(phoneContact, appContacts) {
-  const match = appContacts.find(
-    a => a.name.toLowerCase() === phoneContact.name.toLowerCase()
-  );
+  const match = appContacts.find(a => a.name.toLowerCase() === phoneContact.name.toLowerCase());
   if (!match) return { state: 'new', appContact: null };
   if (!match.phone && phoneContact.phone) return { state: 'needs-link', appContact: match };
   return { state: 'saved', appContact: match };
 }
 
+// Avatar: shows photo if available, falls back to coloured initials
+function Avatar({ imageUri, name, size = 44 }) {
+  if (imageUri) {
+    return (
+      <Image
+        source={{ uri: imageUri }}
+        style={{ width: size, height: size, borderRadius: size / 2 }}
+        defaultSource={null}
+      />
+    );
+  }
+  return (
+    <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: avatarColor(name), justifyContent: 'center', alignItems: 'center' }}>
+      <Text style={{ fontSize: size * 0.32, fontWeight: '700', color: '#2d1f4f' }}>{initials(name)}</Text>
+    </View>
+  );
+}
+
 export default function ContactsImportScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
-
-  // CORE FIX: if we have ANY cached data, start as 'ready' — no spinner.
-  // Spinner only shows on the very first ever load when cache is empty.
   const hasCache = cachedPhoneContacts !== null;
   const [status, setStatus] = useState(hasCache ? 'ready' : 'loading');
   const [allContacts, setAllContacts] = useState(cachedPhoneContacts || []);
@@ -51,30 +61,23 @@ export default function ContactsImportScreen({ navigation, route }) {
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
-
-      // Merge selections from SeeMoreContactsScreen
       const extra = route.params?.extraSelections;
       if (extra?.length) {
         setSelected(s => new Set([...s, ...extra]));
         navigation.setParams({ extraSelections: undefined });
       }
-
       setLinkedIds(new Set());
       setSearch('');
       setError(null);
 
-      // Always load app contacts (fast, AsyncStorage only)
       loadContacts().then(existing => {
         if (!cancelled) setAppContacts(existing);
       });
 
       if (cachedPhoneContacts) {
-        // We have data — show it immediately, no spinner
         setAllContacts(cachedPhoneContacts);
         setStatus('ready');
-
         if (!isCacheValid()) {
-          // Cache is stale — refresh silently in background
           setBackgroundRefreshing(true);
           fetchPhoneContacts()
             .then(fresh => {
@@ -83,14 +86,12 @@ export default function ContactsImportScreen({ navigation, route }) {
               cacheTimestamp = Date.now();
               setAllContacts(fresh);
             })
-            .catch(() => {/* silently ignore — we still show stale data */})
+            .catch(() => {})
             .finally(() => { if (!cancelled) setBackgroundRefreshing(false); });
         }
-
         return () => { cancelled = true; };
       }
 
-      // Absolutely no data at all — first ever load, show spinner once
       setStatus('loading');
       fetchPhoneContacts()
         .then(contacts => {
@@ -111,7 +112,6 @@ export default function ContactsImportScreen({ navigation, route }) {
   );
 
   function handleRefresh() {
-    // Manual refresh — clears cache, shows spinner briefly
     cachedPhoneContacts = null;
     cacheTimestamp = null;
     setStatus('loading');
@@ -130,9 +130,7 @@ export default function ContactsImportScreen({ navigation, route }) {
       });
   }
 
-  const filtered = allContacts.filter(c =>
-    c.name.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = allContacts.filter(c => c.name.toLowerCase().includes(search.toLowerCase()));
   const classified = filtered.map(c => ({ ...c, ...classifyContact(c, appContacts) }));
   const needsLink = classified.filter(c => c.state === 'needs-link');
   const birthdaySaved = classified.filter(c => c.state === 'new' && c.hasBirthday);
@@ -142,12 +140,7 @@ export default function ContactsImportScreen({ navigation, route }) {
   const noBirthdayRemainder = noBirthday.length - NO_BIRTHDAY_PREVIEW_LIMIT;
 
   function toggleSelect(id) {
-    setSelected(s => {
-      const next = new Set(s);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    setSelected(s => { const next = new Set(s); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   }
 
   async function handleLinkPhone(phoneContact) {
@@ -175,6 +168,7 @@ export default function ContactsImportScreen({ navigation, route }) {
         name: c.name, phone: c.phone || '', email: '', notes: '',
         month: c.month || 0, day: c.day || 0,
         message: defaultMessage(c.name), notificationId: null,
+        imageUri: c.imageUri || null,  // save photo URI
       };
       if (newContact.month && newContact.day) {
         newContact.notificationId = await scheduleBirthdayNotification(newContact);
@@ -200,9 +194,7 @@ export default function ContactsImportScreen({ navigation, route }) {
     const linked = linkedIds.has(c.id);
     return (
       <View key={c.id} style={[s.card, s.cardLink]}>
-        <View style={[s.avi, { backgroundColor: avatarColor(c.name) }]}>
-          <Text style={s.aviTxt}>{initials(c.name)}</Text>
-        </View>
+        <Avatar imageUri={c.imageUri} name={c.name} />
         <View style={s.info}>
           <Text style={s.name}>{c.name}</Text>
           {!!c.phone && <Text style={s.phone}>{c.phone}</Text>}
@@ -223,9 +215,7 @@ export default function ContactsImportScreen({ navigation, route }) {
     const sel = selected.has(c.id);
     return (
       <TouchableOpacity key={c.id} style={[s.card, sel && s.cardSel]} onPress={() => toggleSelect(c.id)} activeOpacity={0.7}>
-        <View style={[s.avi, { backgroundColor: avatarColor(c.name) }]}>
-          <Text style={s.aviTxt}>{initials(c.name)}</Text>
-        </View>
+        <Avatar imageUri={c.imageUri} name={c.name} />
         <View style={s.info}>
           <Text style={s.name}>{c.name}</Text>
           {!!c.phone && <Text style={s.phone}>{c.phone}</Text>}
@@ -242,9 +232,7 @@ export default function ContactsImportScreen({ navigation, route }) {
   function renderSaved(c) {
     return (
       <View key={c.id} style={[s.card, { opacity: 0.4 }]}>
-        <View style={[s.avi, { backgroundColor: avatarColor(c.name) }]}>
-          <Text style={s.aviTxt}>{initials(c.name)}</Text>
-        </View>
+        <Avatar imageUri={c.imageUri} name={c.name} />
         <View style={s.info}>
           <Text style={s.name}>{c.name}</Text>
           {!!c.phone && <Text style={s.phone}>{c.phone}</Text>}
@@ -259,17 +247,13 @@ export default function ContactsImportScreen({ navigation, route }) {
     <View style={s.root}>
       <StatusBar barStyle="dark-content" backgroundColor="#faf6ee" />
       <View style={[s.container, { paddingTop: insets.top + 16 }]}>
-
         <TouchableOpacity onPress={() => navigation.goBack()} style={s.back}>
           <Text style={s.backTxt}>← Back</Text>
         </TouchableOpacity>
-
         <View style={s.titleRow}>
           <Text style={s.title}>📱 Import contacts</Text>
           <TouchableOpacity onPress={handleRefresh}>
-            <Text style={s.refreshTxt}>
-              {backgroundRefreshing ? 'Refreshing…' : '↻ Refresh'}
-            </Text>
+            <Text style={s.refreshTxt}>{backgroundRefreshing ? 'Refreshing…' : '↻ Refresh'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -280,7 +264,6 @@ export default function ContactsImportScreen({ navigation, route }) {
             <Text style={s.loadSub}>Only happens the first time</Text>
           </View>
         )}
-
         {status === 'error' && (
           <View style={s.errorBox}>
             <Text style={s.errorTxt}>⚠️ {error}</Text>
@@ -289,7 +272,6 @@ export default function ContactsImportScreen({ navigation, route }) {
             </TouchableOpacity>
           </View>
         )}
-
         {status === 'importing' && (
           <View style={s.loadBox}>
             <ActivityIndicator size="large" color="#2d1f4f" />
@@ -302,13 +284,7 @@ export default function ContactsImportScreen({ navigation, route }) {
             <Text style={s.subtitle}>
               {selected.size > 0 ? `${selected.size} selected` : `${allContacts.length} contacts on your phone`}
             </Text>
-            <TextInput
-              style={s.search}
-              placeholder="🔍 Search contacts..."
-              placeholderTextColor="#bbb"
-              value={search}
-              onChangeText={setSearch}
-            />
+            <TextInput style={s.search} placeholder="🔍 Search contacts..." placeholderTextColor="#bbb" value={search} onChangeText={setSearch} />
             <FlatList
               data={[0]}
               keyExtractor={() => 'main'}
@@ -335,10 +311,7 @@ export default function ContactsImportScreen({ navigation, route }) {
                       {noBirthdayRemainder > 0 && (
                         <TouchableOpacity
                           style={s.seeMoreBtn}
-                          onPress={() => navigation.navigate('SeeMoreContacts', {
-                            contacts: noBirthday,
-                            selectedIds: [...selected],
-                          })}
+                          onPress={() => navigation.navigate('SeeMoreContacts', { contacts: noBirthday, selectedIds: [...selected] })}
                         >
                           <Text style={s.seeMoreTxt}>See More Contacts →</Text>
                           <Text style={s.seeMoreSub}>{noBirthdayRemainder} more contacts not shown</Text>
@@ -384,15 +357,13 @@ const s = StyleSheet.create({
   subtitle: { fontSize: 13, color: '#6b6580', marginBottom: 12 },
   search: { backgroundColor: '#fff', borderRadius: 14, padding: 13, fontSize: 15, marginBottom: 4, color: '#2d1f4f', elevation: 1 },
   list: { flex: 1, marginBottom: 12 },
-  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 4, marginTop: 8 },
+  sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 10, paddingHorizontal: 4, marginTop: 8 },
   sectionTitle: { fontSize: 11, fontWeight: '700', color: '#6b6580', letterSpacing: 0.5 },
   sectionCount: { fontSize: 11, color: '#9b95b0', fontWeight: '600' },
   hint: { fontSize: 11, color: '#9b95b0', fontStyle: 'italic', paddingHorizontal: 4, marginBottom: 8, lineHeight: 16 },
   card: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 14, padding: 12, marginBottom: 8, gap: 12, elevation: 1 },
   cardSel: { backgroundColor: '#EFEBFF', borderWidth: 2, borderColor: '#2d1f4f' },
   cardLink: { borderWidth: 1.5, borderColor: '#FFD93D', backgroundColor: '#FFFDF0' },
-  avi: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
-  aviTxt: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
   info: { flex: 1 },
   name: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
   phone: { fontSize: 12, color: '#9b95b0', marginTop: 2 },
