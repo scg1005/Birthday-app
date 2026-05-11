@@ -7,6 +7,8 @@ import HomeScreen from './src/screens/HomeScreen';
 import ScanScreen from './src/screens/ScanScreen';
 import AddEditScreen from './src/screens/AddEditScreen';
 import ContactsImportScreen from './src/screens/ContactsImportScreen';
+import SeeMoreContactsScreen from './src/screens/SeeMoreContactsScreen';
+import ContactDetailScreen from './src/screens/ContactDetailScreen';
 import {
   requestNotificationPermissions,
   syncAllBirthdayNotifications,
@@ -42,6 +44,8 @@ export default function App() {
           <Stack.Screen name="Scan" component={ScanScreen} />
           <Stack.Screen name="AddEdit" component={AddEditScreen} />
           <Stack.Screen name="ContactsImport" component={ContactsImportScreen} />
+          <Stack.Screen name="SeeMoreContacts" component={SeeMoreContactsScreen} />
+          <Stack.Screen name="ContactDetail" component={ContactDetailScreen} />
         </Stack.Navigator>
       </NavigationContainer>
     </SafeAreaProvider>

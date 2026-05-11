@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  ActivityIndicator, TextInput, FlatList, StatusBar, Alert,
+  ActivityIndicator, TextInput, FlatList, StatusBar,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
@@ -10,21 +10,22 @@ import { loadContacts, saveContacts } from '../utils/storage';
 import { scheduleBirthdayNotification, scheduleDailyMorningReminder } from '../utils/notifications';
 import { initials, avatarColor, defaultMessage, formatDate } from '../utils/helpers';
 
-// Module-level cache with 5-minute TTL.
+// Module-level cache — survives re-renders and screen revisits.
+// Status is initialized DIRECTLY from this cache so the spinner
+// never appears on a cached visit — not even for one frame.
 let cachedPhoneContacts = null;
 let cacheTimestamp = null;
-const CACHE_TTL = 5 * 60 * 1000;
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const NO_BIRTHDAY_PREVIEW_LIMIT = 20;
 
 function isCacheValid() {
-  return cachedPhoneContacts !== null &&
+  return (
+    cachedPhoneContacts !== null &&
     cacheTimestamp !== null &&
-    (Date.now() - cacheTimestamp) < CACHE_TTL;
+    Date.now() - cacheTimestamp < CACHE_TTL
+  );
 }
 
-// Classify a phone contact against existing app contacts:
-// 'new'        — not in app at all
-// 'needs-link' — in app (e.g. from Gmail) but missing phone number
-// 'saved'      — fully in app with phone number
 function classifyContact(phoneContact, appContacts) {
   const match = appContacts.find(
     a => a.name.toLowerCase() === phoneContact.name.toLowerCase()
@@ -34,10 +35,13 @@ function classifyContact(phoneContact, appContacts) {
   return { state: 'saved', appContact: match };
 }
 
-export default function ContactsImportScreen({ navigation }) {
+export default function ContactsImportScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
-  const [status, setStatus] = useState('loading');
-  const [allContacts, setAllContacts] = useState([]);
+
+  // KEY FIX: initialize status & contacts directly from cache.
+  // If cache is valid, status is 'ready' from frame 1 — no spinner ever.
+  const [status, setStatus] = useState(isCacheValid() ? 'ready' : 'loading');
+  const [allContacts, setAllContacts] = useState(cachedPhoneContacts || []);
   const [appContacts, setAppContacts] = useState([]);
   const [selected, setSelected] = useState(new Set());
   const [linkedIds, setLinkedIds] = useState(new Set());
@@ -47,28 +51,41 @@ export default function ContactsImportScreen({ navigation }) {
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
-      setSelected(new Set());
+
+      // Merge selections coming back from SeeMoreContactsScreen
+      const extra = route.params?.extraSelections;
+      if (extra?.length) {
+        setSelected(s => new Set([...s, ...extra]));
+        navigation.setParams({ extraSelections: undefined });
+      }
+
       setLinkedIds(new Set());
       setSearch('');
       setError(null);
 
+      // If cache is valid, show immediately and just refresh app contacts in background
+      if (isCacheValid()) {
+        setStatus('ready');
+        setAllContacts(cachedPhoneContacts);
+        // Load app contacts silently in background (fast AsyncStorage read)
+        loadContacts().then(existing => {
+          if (!cancelled) setAppContacts(existing);
+        });
+        return () => { cancelled = true; };
+      }
+
+      // Cache is stale or empty — fetch from device
+      setStatus('loading');
       const load = async () => {
         try {
-          const existing = await loadContacts();
-          if (cancelled) return;
-          setAppContacts(existing);
-
-          if (isCacheValid()) {
-            setAllContacts(cachedPhoneContacts);
-            setStatus('ready');
-            return;
-          }
-
-          setStatus('loading');
-          const phoneContacts = await fetchPhoneContacts();
+          const [existing, phoneContacts] = await Promise.all([
+            loadContacts(),
+            fetchPhoneContacts(),
+          ]);
           if (cancelled) return;
           cachedPhoneContacts = phoneContacts;
           cacheTimestamp = Date.now();
+          setAppContacts(existing);
           setAllContacts(phoneContacts);
           setStatus('ready');
         } catch (e) {
@@ -77,20 +94,41 @@ export default function ContactsImportScreen({ navigation }) {
           setStatus('error');
         }
       };
-
       load();
       return () => { cancelled = true; };
-    }, [])
+    }, [route.params?.extraSelections])
   );
 
-  // Classify all phone contacts
-  const classified = allContacts
-    .filter(c => c.name.toLowerCase().includes(search.toLowerCase()))
-    .map(c => ({ ...c, ...classifyContact(c, appContacts) }));
+  function handleRefresh() {
+    cachedPhoneContacts = null;
+    cacheTimestamp = null;
+    setStatus('loading');
+    setAllContacts([]);
+    Promise.all([loadContacts(), fetchPhoneContacts()])
+      .then(([existing, phoneContacts]) => {
+        cachedPhoneContacts = phoneContacts;
+        cacheTimestamp = Date.now();
+        setAppContacts(existing);
+        setAllContacts(phoneContacts);
+        setStatus('ready');
+      })
+      .catch(e => {
+        setError(e.message || 'Failed to reload contacts.');
+        setStatus('error');
+      });
+  }
 
-  const newContacts = classified.filter(c => c.state === 'new');
-  const needsLinkContacts = classified.filter(c => c.state === 'needs-link');
-  const savedContacts = classified.filter(c => c.state === 'saved');
+  const filtered = allContacts.filter(c =>
+    c.name.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const classified = filtered.map(c => ({ ...c, ...classifyContact(c, appContacts) }));
+  const needsLink = classified.filter(c => c.state === 'needs-link');
+  const birthdaySaved = classified.filter(c => c.state === 'new' && c.hasBirthday);
+  const noBirthday = classified.filter(c => c.state === 'new' && !c.hasBirthday);
+  const alreadySaved = classified.filter(c => c.state === 'saved');
+  const noBirthdayPreview = noBirthday.slice(0, NO_BIRTHDAY_PREVIEW_LIMIT);
+  const noBirthdayRemainder = noBirthday.length - NO_BIRTHDAY_PREVIEW_LIMIT;
 
   function toggleSelect(id) {
     setSelected(s => {
@@ -102,7 +140,6 @@ export default function ContactsImportScreen({ navigation }) {
   }
 
   async function handleLinkPhone(phoneContact) {
-    // Add phone number to an existing app contact
     const contacts = await loadContacts();
     const updated = contacts.map(c =>
       c.name.toLowerCase() === phoneContact.name.toLowerCase()
@@ -123,19 +160,12 @@ export default function ContactsImportScreen({ navigation }) {
       const c = allContacts.find(x => x.id === id);
       if (!c) continue;
       if (existing.some(e => e.name.toLowerCase() === c.name.toLowerCase())) continue;
-
       const newContact = {
         id: Date.now() + Math.random(),
-        name: c.name,
-        phone: c.phone || '',
-        email: '',
-        notes: '',
-        month: c.month || 0,
-        day: c.day || 0,
-        message: defaultMessage(c.name),
-        notificationId: null,
+        name: c.name, phone: c.phone || '', email: '', notes: '',
+        month: c.month || 0, day: c.day || 0,
+        message: defaultMessage(c.name), notificationId: null,
       };
-
       if (newContact.month && newContact.day) {
         newContact.notificationId = await scheduleBirthdayNotification(newContact);
       }
@@ -148,217 +178,183 @@ export default function ContactsImportScreen({ navigation }) {
     navigation.goBack();
   }
 
-  function handleRefresh() {
-    cachedPhoneContacts = null;
-    cacheTimestamp = null;
-    setStatus('loading');
-    setAllContacts([]);
-    fetchPhoneContacts().then(contacts => {
-      cachedPhoneContacts = contacts;
-      cacheTimestamp = Date.now();
-      setAllContacts(contacts);
-      setStatus('ready');
-    }).catch(e => {
-      setError(e.message || 'Failed to reload contacts.');
-      setStatus('error');
-    });
+  function SectionHeader({ label, count }) {
+    return (
+      <View style={s.sectionHeader}>
+        <Text style={s.sectionTitle}>{label}</Text>
+        <Text style={s.sectionCount}>{count}</Text>
+      </View>
+    );
+  }
+
+  function renderNeedsLink(c) {
+    const linked = linkedIds.has(c.id);
+    return (
+      <View key={c.id} style={[s.card, s.cardLink]}>
+        <View style={[s.avi, { backgroundColor: avatarColor(c.name) }]}>
+          <Text style={s.aviTxt}>{initials(c.name)}</Text>
+        </View>
+        <View style={s.info}>
+          <Text style={s.name}>{c.name}</Text>
+          {!!c.phone && <Text style={s.phone}>{c.phone}</Text>}
+          {c.appContact?.month ? <Text style={s.bday}>🎂 {formatDate(c.appContact.month, c.appContact.day)} — from Gmail</Text> : null}
+          <Text style={s.needsLinkTag}>Missing phone number in tracker</Text>
+        </View>
+        {linked
+          ? <Text style={s.linkedTag}>Linked ✓</Text>
+          : <TouchableOpacity style={s.linkBtn} onPress={() => handleLinkPhone(c)}>
+              <Text style={s.linkBtnTxt}>Link #</Text>
+            </TouchableOpacity>
+        }
+      </View>
+    );
   }
 
   function renderNew(c) {
-    const isSelected = selected.has(c.id);
+    const sel = selected.has(c.id);
     return (
-      <TouchableOpacity
-        key={c.id}
-        style={[styles.contactRow, isSelected && styles.contactRowSelected]}
-        onPress={() => toggleSelect(c.id)}
-        activeOpacity={0.7}
-      >
-        <View style={[styles.avatar, { backgroundColor: avatarColor(c.name) }]}>
-          <Text style={styles.avatarText}>{initials(c.name)}</Text>
+      <TouchableOpacity key={c.id} style={[s.card, sel && s.cardSel]} onPress={() => toggleSelect(c.id)} activeOpacity={0.7}>
+        <View style={[s.avi, { backgroundColor: avatarColor(c.name) }]}>
+          <Text style={s.aviTxt}>{initials(c.name)}</Text>
         </View>
-        <View style={styles.contactInfo}>
-          <Text style={styles.contactName}>{c.name}</Text>
-          {!!c.phone && <Text style={styles.contactPhone}>{c.phone}</Text>}
-          {c.hasBirthday && <Text style={styles.contactBday}>🎂 {formatDate(c.month, c.day)}</Text>}
+        <View style={s.info}>
+          <Text style={s.name}>{c.name}</Text>
+          {!!c.phone && <Text style={s.phone}>{c.phone}</Text>}
+          {c.hasBirthday && <Text style={s.bday}>🎂 {formatDate(c.month, c.day)}</Text>}
+          {c.starred && <Text style={s.favTag}>⭐ Favorite</Text>}
         </View>
-        <View style={[styles.checkbox, isSelected && styles.checkboxOn]}>
-          {isSelected && <Text style={styles.checkmark}>✓</Text>}
+        <View style={[s.check, sel && s.checkOn]}>
+          {sel && <Text style={s.checkmark}>✓</Text>}
         </View>
       </TouchableOpacity>
     );
   }
 
-  function renderNeedsLink(c) {
-    const alreadyLinked = linkedIds.has(c.id);
-    return (
-      <View key={c.id} style={[styles.contactRow, styles.contactRowLink]}>
-        <View style={[styles.avatar, { backgroundColor: avatarColor(c.name) }]}>
-          <Text style={styles.avatarText}>{initials(c.name)}</Text>
-        </View>
-        <View style={styles.contactInfo}>
-          <Text style={styles.contactName}>{c.name}</Text>
-          {!!c.phone && <Text style={styles.contactPhone}>{c.phone}</Text>}
-          {c.appContact?.month ? (
-            <Text style={styles.contactBday}>🎂 {formatDate(c.appContact.month, c.appContact.day)} — from Gmail</Text>
-          ) : null}
-          <Text style={styles.needsLinkTag}>In tracker — missing phone number</Text>
-        </View>
-        {alreadyLinked ? (
-          <Text style={styles.linkedTag}>Linked ✓</Text>
-        ) : (
-          <TouchableOpacity
-            style={styles.linkBtn}
-            onPress={() => handleLinkPhone(c)}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.linkBtnText}>Link #</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-    );
-  }
-
   function renderSaved(c) {
     return (
-      <View key={c.id} style={[styles.contactRow, { opacity: 0.4 }]}>
-        <View style={[styles.avatar, { backgroundColor: avatarColor(c.name) }]}>
-          <Text style={styles.avatarText}>{initials(c.name)}</Text>
+      <View key={c.id} style={[s.card, { opacity: 0.4 }]}>
+        <View style={[s.avi, { backgroundColor: avatarColor(c.name) }]}>
+          <Text style={s.aviTxt}>{initials(c.name)}</Text>
         </View>
-        <View style={styles.contactInfo}>
-          <Text style={styles.contactName}>{c.name}</Text>
-          {!!c.phone && <Text style={styles.contactPhone}>{c.phone}</Text>}
-          {c.hasBirthday && <Text style={styles.contactBday}>🎂 {formatDate(c.month, c.day)}</Text>}
+        <View style={s.info}>
+          <Text style={s.name}>{c.name}</Text>
+          {!!c.phone && <Text style={s.phone}>{c.phone}</Text>}
+          {c.hasBirthday && <Text style={s.bday}>🎂 {formatDate(c.month, c.day)}</Text>}
         </View>
-        <Text style={styles.alreadyTag}>Saved ✓</Text>
+        <Text style={s.savedTag}>Saved ✓</Text>
       </View>
     );
   }
-
-  function SectionHeader({ label, count }) {
-    if (count === 0) return null;
-    return (
-      <View style={styles.sectionHeader}>
-        <Text style={styles.sectionHeaderText}>{label}</Text>
-        <Text style={styles.sectionHeaderCount}>{count}</Text>
-      </View>
-    );
-  }
-
-  const totalActionable = selected.size;
 
   return (
-    <View style={styles.root}>
+    <View style={s.root}>
       <StatusBar barStyle="dark-content" backgroundColor="#faf6ee" />
-      <View style={[styles.container, { paddingTop: insets.top + 16 }]}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Text style={styles.backText}>← Back</Text>
+      <View style={[s.container, { paddingTop: insets.top + 16 }]}>
+
+        <TouchableOpacity onPress={() => navigation.goBack()} style={s.back}>
+          <Text style={s.backTxt}>← Back</Text>
         </TouchableOpacity>
 
-        <View style={styles.titleRow}>
-          <Text style={styles.title}>📱 Import contacts</Text>
+        <View style={s.titleRow}>
+          <Text style={s.title}>📱 Import contacts</Text>
           {status === 'ready' && (
-            <TouchableOpacity onPress={handleRefresh} style={styles.refreshBtn}>
-              <Text style={styles.refreshText}>↻ Refresh</Text>
+            <TouchableOpacity onPress={handleRefresh}>
+              <Text style={s.refreshTxt}>↻ Refresh</Text>
             </TouchableOpacity>
           )}
         </View>
 
         {status === 'loading' && (
-          <View style={styles.loadBox}>
+          <View style={s.loadBox}>
             <ActivityIndicator size="large" color="#2d1f4f" />
-            <Text style={styles.loadTitle}>Loading your contacts…</Text>
-            <Text style={styles.loadSub}>Refreshes every 5 minutes automatically</Text>
+            <Text style={s.loadTitle}>Loading your contacts…</Text>
+            <Text style={s.loadSub}>One moment — only happens the first time</Text>
           </View>
         )}
 
         {status === 'error' && (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>⚠️ {error}</Text>
-            <TouchableOpacity style={styles.primaryBtn} onPress={handleRefresh}>
-              <Text style={styles.primaryBtnText}>Try again</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={[styles.primaryBtn, { backgroundColor: '#9b95b0', marginTop: 8 }]} onPress={() => navigation.goBack()}>
-              <Text style={styles.primaryBtnText}>Back</Text>
+          <View style={s.errorBox}>
+            <Text style={s.errorTxt}>⚠️ {error}</Text>
+            <TouchableOpacity style={s.primaryBtn} onPress={handleRefresh}>
+              <Text style={s.primaryBtnTxt}>Try again</Text>
             </TouchableOpacity>
           </View>
         )}
 
         {status === 'importing' && (
-          <View style={styles.loadBox}>
+          <View style={s.loadBox}>
             <ActivityIndicator size="large" color="#2d1f4f" />
-            <Text style={styles.loadTitle}>Importing contacts…</Text>
+            <Text style={s.loadTitle}>Importing contacts…</Text>
           </View>
         )}
 
         {status === 'ready' && (
           <>
-            <Text style={styles.subtitle}>
-              {selected.size > 0
-                ? `${selected.size} selected to import`
-                : `${allContacts.length} contacts on your phone`}
+            <Text style={s.subtitle}>
+              {selected.size > 0 ? `${selected.size} selected` : `${allContacts.length} contacts on your phone`}
             </Text>
-
             <TextInput
-              style={styles.searchInput}
+              style={s.search}
               placeholder="🔍 Search contacts..."
               placeholderTextColor="#bbb"
               value={search}
               onChangeText={setSearch}
             />
-
             <FlatList
-              data={[0]} // single item to render custom sections
-              keyExtractor={() => 'sections'}
+              data={[0]}
+              keyExtractor={() => 'main'}
               renderItem={() => (
                 <View>
-                  {/* Needs link section — highest priority, shown first */}
-                  {needsLinkContacts.length > 0 && (
+                  {needsLink.length > 0 && (
                     <>
-                      <SectionHeader label="🔗 In tracker — add phone number" count={needsLinkContacts.length} />
-                      <Text style={styles.sectionHint}>These were found via Gmail. Tap "Link #" to add their phone number for WhatsApp.</Text>
-                      {needsLinkContacts.map(c => renderNeedsLink(c))}
+                      <SectionHeader label="🔗 In tracker — add phone number" count={needsLink.length} />
+                      <Text style={s.hint}>Found via Gmail. Tap "Link #" to add phone for WhatsApp.</Text>
+                      {needsLink.map(renderNeedsLink)}
                     </>
                   )}
-
-                  {/* Birthday saved section */}
-                  {newContacts.filter(c => c.hasBirthday).length > 0 && (
+                  {birthdaySaved.length > 0 && (
                     <>
-                      <SectionHeader label="🎂 Birthday saved" count={newContacts.filter(c => c.hasBirthday).length} />
-                      {newContacts.filter(c => c.hasBirthday).map(c => renderNew(c))}
+                      <SectionHeader label="🎂 Birthday saved" count={birthdaySaved.length} />
+                      {birthdaySaved.map(renderNew)}
                     </>
                   )}
-
-                  {/* No birthday section */}
-                  {newContacts.filter(c => !c.hasBirthday).length > 0 && (
+                  {noBirthday.length > 0 && (
                     <>
-                      <SectionHeader label="❓ No birthday" count={newContacts.filter(c => !c.hasBirthday).length} />
-                      {newContacts.filter(c => !c.hasBirthday).map(c => renderNew(c))}
+                      <SectionHeader label="❓ No birthday" count={noBirthday.length} />
+                      <Text style={s.hint}>⭐ Favorites first, then alphabetical.</Text>
+                      {noBirthdayPreview.map(renderNew)}
+                      {noBirthdayRemainder > 0 && (
+                        <TouchableOpacity
+                          style={s.seeMoreBtn}
+                          onPress={() => navigation.navigate('SeeMoreContacts', {
+                            contacts: noBirthday,
+                            selectedIds: [...selected],
+                          })}
+                        >
+                          <Text style={s.seeMoreTxt}>See More Contacts →</Text>
+                          <Text style={s.seeMoreSub}>{noBirthdayRemainder} more contacts not shown</Text>
+                        </TouchableOpacity>
+                      )}
                     </>
                   )}
-
-                  {/* Already fully saved */}
-                  {savedContacts.length > 0 && (
+                  {alreadySaved.length > 0 && (
                     <>
-                      <SectionHeader label="✅ Already in tracker" count={savedContacts.length} />
-                      {savedContacts.map(c => renderSaved(c))}
+                      <SectionHeader label="✅ Already in tracker" count={alreadySaved.length} />
+                      {alreadySaved.map(renderSaved)}
                     </>
                   )}
                 </View>
               )}
-              style={styles.list}
+              style={s.list}
               showsVerticalScrollIndicator={false}
-              ListEmptyComponent={<Text style={styles.emptyText}>No contacts found</Text>}
             />
-
             <TouchableOpacity
-              style={[styles.primaryBtn, totalActionable === 0 && { opacity: 0.4 }, { marginBottom: Math.max(insets.bottom, 16) }]}
+              style={[s.primaryBtn, selected.size === 0 && { opacity: 0.4 }, { marginBottom: Math.max(insets.bottom, 16) }]}
               onPress={handleImport}
-              disabled={totalActionable === 0}
+              disabled={selected.size === 0}
             >
-              <Text style={styles.primaryBtnText}>
-                {totalActionable > 0
-                  ? `Import ${totalActionable} contact${totalActionable !== 1 ? 's' : ''}`
-                  : 'Select contacts to import'}
+              <Text style={s.primaryBtnTxt}>
+                {selected.size > 0 ? `Import ${selected.size} contact${selected.size !== 1 ? 's' : ''}` : 'Select contacts to import'}
               </Text>
             </TouchableOpacity>
           </>
@@ -368,45 +364,47 @@ export default function ContactsImportScreen({ navigation }) {
   );
 }
 
-const styles = StyleSheet.create({
+const s = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#faf6ee' },
   container: { flex: 1, width: '100%', maxWidth: 520, alignSelf: 'center', paddingHorizontal: 20 },
-  backBtn: { marginBottom: 14 },
-  backText: { fontSize: 14, color: '#6b6580', fontWeight: '500' },
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 },
+  back: { marginBottom: 14 },
+  backTxt: { fontSize: 14, color: '#6b6580', fontWeight: '500' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
   title: { fontSize: 26, fontWeight: '800', color: '#2d1f4f', letterSpacing: -0.5 },
-  refreshBtn: { padding: 6 },
-  refreshText: { fontSize: 13, color: '#9b95b0', fontWeight: '600' },
-  subtitle: { fontSize: 13, color: '#6b6580', marginBottom: 14 },
-  searchInput: { backgroundColor: '#fff', borderRadius: 14, padding: 14, fontSize: 15, marginBottom: 12, color: '#2d1f4f', elevation: 1 },
+  refreshTxt: { fontSize: 13, color: '#9b95b0', fontWeight: '600' },
+  subtitle: { fontSize: 13, color: '#6b6580', marginBottom: 12 },
+  search: { backgroundColor: '#fff', borderRadius: 14, padding: 13, fontSize: 15, marginBottom: 4, color: '#2d1f4f', elevation: 1 },
   list: { flex: 1, marginBottom: 12 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 4, marginTop: 8 },
-  sectionHeaderText: { fontSize: 12, fontWeight: '700', color: '#6b6580', letterSpacing: 0.5 },
-  sectionHeaderCount: { fontSize: 12, color: '#9b95b0', fontWeight: '600' },
-  sectionHint: { fontSize: 11, color: '#9b95b0', fontStyle: 'italic', paddingHorizontal: 4, marginTop: -6, marginBottom: 8, lineHeight: 16 },
-  contactRow: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 14, padding: 12, marginBottom: 8, gap: 12, elevation: 1 },
-  contactRowSelected: { backgroundColor: '#EFEBFF', borderWidth: 2, borderColor: '#2d1f4f' },
-  contactRowLink: { borderWidth: 1.5, borderColor: '#FFD93D', backgroundColor: '#FFFDF0' },
-  avatar: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
-  avatarText: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
-  contactInfo: { flex: 1 },
-  contactName: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
-  contactPhone: { fontSize: 12, color: '#9b95b0', marginTop: 2 },
-  contactBday: { fontSize: 12, color: '#25D366', marginTop: 2, fontWeight: '600' },
-  needsLinkTag: { fontSize: 11, color: '#8B6914', marginTop: 2, fontWeight: '600' },
-  alreadyTag: { fontSize: 11, color: '#9b95b0', fontStyle: 'italic', flexShrink: 0 },
+  sectionTitle: { fontSize: 11, fontWeight: '700', color: '#6b6580', letterSpacing: 0.5 },
+  sectionCount: { fontSize: 11, color: '#9b95b0', fontWeight: '600' },
+  hint: { fontSize: 11, color: '#9b95b0', fontStyle: 'italic', paddingHorizontal: 4, marginBottom: 8, lineHeight: 16 },
+  card: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 14, padding: 12, marginBottom: 8, gap: 12, elevation: 1 },
+  cardSel: { backgroundColor: '#EFEBFF', borderWidth: 2, borderColor: '#2d1f4f' },
+  cardLink: { borderWidth: 1.5, borderColor: '#FFD93D', backgroundColor: '#FFFDF0' },
+  avi: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
+  aviTxt: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
+  info: { flex: 1 },
+  name: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
+  phone: { fontSize: 12, color: '#9b95b0', marginTop: 2 },
+  bday: { fontSize: 12, color: '#25D366', marginTop: 2, fontWeight: '600' },
+  favTag: { fontSize: 11, color: '#c8a800', marginTop: 2, fontWeight: '600' },
+  needsLinkTag: { fontSize: 11, color: '#8B6914', fontWeight: '600', marginTop: 2 },
   linkedTag: { fontSize: 11, color: '#25D366', fontWeight: '700', flexShrink: 0 },
+  savedTag: { fontSize: 11, color: '#9b95b0', fontStyle: 'italic', flexShrink: 0 },
   linkBtn: { backgroundColor: '#FFD93D', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7, flexShrink: 0 },
-  linkBtnText: { fontSize: 12, fontWeight: '700', color: '#2d1f4f' },
-  checkbox: { width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: '#d6d2e1', justifyContent: 'center', alignItems: 'center' },
-  checkboxOn: { backgroundColor: '#2d1f4f', borderColor: '#2d1f4f' },
+  linkBtnTxt: { fontSize: 12, fontWeight: '700', color: '#2d1f4f' },
+  check: { width: 26, height: 26, borderRadius: 13, borderWidth: 2, borderColor: '#d6d2e1', justifyContent: 'center', alignItems: 'center' },
+  checkOn: { backgroundColor: '#2d1f4f', borderColor: '#2d1f4f' },
   checkmark: { color: '#fff', fontSize: 13, fontWeight: '800' },
+  seeMoreBtn: { backgroundColor: '#fff', borderWidth: 1.5, borderColor: '#d6d2e1', borderStyle: 'dashed', borderRadius: 14, padding: 14, alignItems: 'center', marginBottom: 8 },
+  seeMoreTxt: { fontSize: 14, fontWeight: '700', color: '#2d1f4f' },
+  seeMoreSub: { fontSize: 12, color: '#9b95b0', marginTop: 3 },
   primaryBtn: { backgroundColor: '#2d1f4f', borderRadius: 16, padding: 16, alignItems: 'center', elevation: 3 },
-  primaryBtnText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  primaryBtnTxt: { color: '#fff', fontWeight: '700', fontSize: 15 },
   loadBox: { alignItems: 'center', paddingTop: 60 },
   loadTitle: { fontSize: 16, fontWeight: '600', marginTop: 16, color: '#2d1f4f' },
   loadSub: { fontSize: 13, color: '#9b95b0', marginTop: 6 },
   errorBox: { backgroundColor: '#fff3cd', borderRadius: 14, padding: 18, borderWidth: 1, borderColor: '#ffc107' },
-  errorText: { fontSize: 14, color: '#7d5a00', marginBottom: 14 },
-  emptyText: { textAlign: 'center', color: '#9b95b0', padding: 24 },
+  errorTxt: { fontSize: 14, color: '#7d5a00', marginBottom: 14 },
 });
