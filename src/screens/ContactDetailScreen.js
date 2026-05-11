@@ -187,9 +187,6 @@ export default function ContactDetailScreen({ route, navigation }) {
             </View>
           )}
 
-          <TouchableOpacity style={styles.editFullBtn} onPress={() => navigation.navigate('AddEdit', { contact })}>
-            <Text style={styles.editFullBtnText}>✏️ Edit full contact</Text>
-          </TouchableOpacity>
         </ScrollView>
       )}
     </View>

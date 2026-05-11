@@ -10,20 +10,18 @@ import { loadContacts, saveContacts } from '../utils/storage';
 import { scheduleBirthdayNotification, scheduleDailyMorningReminder } from '../utils/notifications';
 import { initials, avatarColor, defaultMessage, formatDate } from '../utils/helpers';
 
-// Module-level cache — survives re-renders and screen revisits.
-// Status is initialized DIRECTLY from this cache so the spinner
-// never appears on a cached visit — not even for one frame.
+// Module-level cache. Once contacts are loaded, they are ALWAYS shown
+// immediately on every subsequent visit — no spinner, ever.
+// Cache refreshes silently in the background after 5 minutes.
 let cachedPhoneContacts = null;
 let cacheTimestamp = null;
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const CACHE_TTL = 5 * 60 * 1000;
 const NO_BIRTHDAY_PREVIEW_LIMIT = 20;
 
 function isCacheValid() {
-  return (
-    cachedPhoneContacts !== null &&
+  return cachedPhoneContacts !== null &&
     cacheTimestamp !== null &&
-    Date.now() - cacheTimestamp < CACHE_TTL
-  );
+    Date.now() - cacheTimestamp < CACHE_TTL;
 }
 
 function classifyContact(phoneContact, appContacts) {
@@ -38,21 +36,23 @@ function classifyContact(phoneContact, appContacts) {
 export default function ContactsImportScreen({ navigation, route }) {
   const insets = useSafeAreaInsets();
 
-  // KEY FIX: initialize status & contacts directly from cache.
-  // If cache is valid, status is 'ready' from frame 1 — no spinner ever.
-  const [status, setStatus] = useState(isCacheValid() ? 'ready' : 'loading');
+  // CORE FIX: if we have ANY cached data, start as 'ready' — no spinner.
+  // Spinner only shows on the very first ever load when cache is empty.
+  const hasCache = cachedPhoneContacts !== null;
+  const [status, setStatus] = useState(hasCache ? 'ready' : 'loading');
   const [allContacts, setAllContacts] = useState(cachedPhoneContacts || []);
   const [appContacts, setAppContacts] = useState([]);
   const [selected, setSelected] = useState(new Set());
   const [linkedIds, setLinkedIds] = useState(new Set());
   const [search, setSearch] = useState('');
   const [error, setError] = useState(null);
+  const [backgroundRefreshing, setBackgroundRefreshing] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
 
-      // Merge selections coming back from SeeMoreContactsScreen
+      // Merge selections from SeeMoreContactsScreen
       const extra = route.params?.extraSelections;
       if (extra?.length) {
         setSelected(s => new Set([...s, ...extra]));
@@ -63,57 +63,69 @@ export default function ContactsImportScreen({ navigation, route }) {
       setSearch('');
       setError(null);
 
-      // If cache is valid, show immediately and just refresh app contacts in background
-      if (isCacheValid()) {
-        setStatus('ready');
+      // Always load app contacts (fast, AsyncStorage only)
+      loadContacts().then(existing => {
+        if (!cancelled) setAppContacts(existing);
+      });
+
+      if (cachedPhoneContacts) {
+        // We have data — show it immediately, no spinner
         setAllContacts(cachedPhoneContacts);
-        // Load app contacts silently in background (fast AsyncStorage read)
-        loadContacts().then(existing => {
-          if (!cancelled) setAppContacts(existing);
-        });
+        setStatus('ready');
+
+        if (!isCacheValid()) {
+          // Cache is stale — refresh silently in background
+          setBackgroundRefreshing(true);
+          fetchPhoneContacts()
+            .then(fresh => {
+              if (cancelled) return;
+              cachedPhoneContacts = fresh;
+              cacheTimestamp = Date.now();
+              setAllContacts(fresh);
+            })
+            .catch(() => {/* silently ignore — we still show stale data */})
+            .finally(() => { if (!cancelled) setBackgroundRefreshing(false); });
+        }
+
         return () => { cancelled = true; };
       }
 
-      // Cache is stale or empty — fetch from device
+      // Absolutely no data at all — first ever load, show spinner once
       setStatus('loading');
-      const load = async () => {
-        try {
-          const [existing, phoneContacts] = await Promise.all([
-            loadContacts(),
-            fetchPhoneContacts(),
-          ]);
+      fetchPhoneContacts()
+        .then(contacts => {
           if (cancelled) return;
-          cachedPhoneContacts = phoneContacts;
+          cachedPhoneContacts = contacts;
           cacheTimestamp = Date.now();
-          setAppContacts(existing);
-          setAllContacts(phoneContacts);
+          setAllContacts(contacts);
           setStatus('ready');
-        } catch (e) {
+        })
+        .catch(e => {
           if (cancelled) return;
           setError(e.message || 'Failed to load contacts. Check Contacts permission in Settings.');
           setStatus('error');
-        }
-      };
-      load();
+        });
+
       return () => { cancelled = true; };
     }, [route.params?.extraSelections])
   );
 
   function handleRefresh() {
+    // Manual refresh — clears cache, shows spinner briefly
     cachedPhoneContacts = null;
     cacheTimestamp = null;
     setStatus('loading');
     setAllContacts([]);
     Promise.all([loadContacts(), fetchPhoneContacts()])
-      .then(([existing, phoneContacts]) => {
-        cachedPhoneContacts = phoneContacts;
+      .then(([existing, fresh]) => {
+        cachedPhoneContacts = fresh;
         cacheTimestamp = Date.now();
         setAppContacts(existing);
-        setAllContacts(phoneContacts);
+        setAllContacts(fresh);
         setStatus('ready');
       })
       .catch(e => {
-        setError(e.message || 'Failed to reload contacts.');
+        setError(e.message || 'Failed to reload.');
         setStatus('error');
       });
   }
@@ -121,7 +133,6 @@ export default function ContactsImportScreen({ navigation, route }) {
   const filtered = allContacts.filter(c =>
     c.name.toLowerCase().includes(search.toLowerCase())
   );
-
   const classified = filtered.map(c => ({ ...c, ...classifyContact(c, appContacts) }));
   const needsLink = classified.filter(c => c.state === 'needs-link');
   const birthdaySaved = classified.filter(c => c.state === 'new' && c.hasBirthday);
@@ -155,7 +166,6 @@ export default function ContactsImportScreen({ navigation, route }) {
     setStatus('importing');
     const existing = await loadContacts();
     const newEntries = [];
-
     for (const id of selected) {
       const c = allContacts.find(x => x.id === id);
       if (!c) continue;
@@ -171,7 +181,6 @@ export default function ContactsImportScreen({ navigation, route }) {
       }
       newEntries.push(newContact);
     }
-
     const allUpdated = [...existing, ...newEntries];
     await saveContacts(allUpdated);
     await scheduleDailyMorningReminder(allUpdated);
@@ -257,18 +266,18 @@ export default function ContactsImportScreen({ navigation, route }) {
 
         <View style={s.titleRow}>
           <Text style={s.title}>📱 Import contacts</Text>
-          {status === 'ready' && (
-            <TouchableOpacity onPress={handleRefresh}>
-              <Text style={s.refreshTxt}>↻ Refresh</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity onPress={handleRefresh}>
+            <Text style={s.refreshTxt}>
+              {backgroundRefreshing ? 'Refreshing…' : '↻ Refresh'}
+            </Text>
+          </TouchableOpacity>
         </View>
 
         {status === 'loading' && (
           <View style={s.loadBox}>
             <ActivityIndicator size="large" color="#2d1f4f" />
             <Text style={s.loadTitle}>Loading your contacts…</Text>
-            <Text style={s.loadSub}>One moment — only happens the first time</Text>
+            <Text style={s.loadSub}>Only happens the first time</Text>
           </View>
         )}
 
